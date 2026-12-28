@@ -191,6 +191,81 @@ impl LibGlassBridge {
         }
     }
 
+    /// Publishes a top docked toolbar region (rounded top corners, flush square bottom edge).
+    pub fn sync_top_bar(&self, win_w: f32, win_h: f32, bar_h: f32, is_light: bool) {
+        let key = GlassPublishKey {
+            win_w: win_w.round().max(0.0) as u32,
+            win_h: win_h.round().max(0.0) as u32,
+            x: 0,
+            y: 0,
+            w: win_w.round().max(0.0) as u32,
+            h: bar_h.round().max(0.0) as u32,
+            full_window: false,
+            is_light,
+            visible: bar_h > 1.0 && win_w > 1.0 && win_h > 1.0,
+        };
+        if let Ok(mut guard) = self.last_state.lock() {
+            if *guard == Some(key) {
+                return;
+            }
+            *guard = Some(key);
+        }
+        #[cfg(feature = "libglass")]
+        if let Some(surf) = &self.surface {
+            if !key.visible {
+                surf.set_inactive();
+                return;
+            }
+            let mut reg = libglass::GlassRegion::preset(libglass::Material::Sidebar, is_light);
+            reg.win_w = win_w;
+            reg.win_h = win_h;
+            reg.x = 0.0;
+            reg.y = 0.0;
+            reg.w = win_w;
+            reg.h = bar_h;
+            reg.radii = [-1.0, -1.0, 0.0, 0.0];
+            surf.update(&reg);
+        }
+    }
+
+    /// Publishes a bottom docked bar region (flush square top edge, rounded bottom corners).
+    pub fn sync_bottom_bar(&self, win_w: f32, win_h: f32, bar_h: f32, is_light: bool) {
+        let y = (win_h - bar_h).max(0.0);
+        let key = GlassPublishKey {
+            win_w: win_w.round().max(0.0) as u32,
+            win_h: win_h.round().max(0.0) as u32,
+            x: 0,
+            y: y.round().max(0.0) as u32,
+            w: win_w.round().max(0.0) as u32,
+            h: bar_h.round().max(0.0) as u32,
+            full_window: false,
+            is_light,
+            visible: bar_h > 1.0 && win_w > 1.0 && win_h > 1.0,
+        };
+        if let Ok(mut guard) = self.last_state.lock() {
+            if *guard == Some(key) {
+                return;
+            }
+            *guard = Some(key);
+        }
+        #[cfg(feature = "libglass")]
+        if let Some(surf) = &self.surface {
+            if !key.visible {
+                surf.set_inactive();
+                return;
+            }
+            let mut reg = libglass::GlassRegion::preset(libglass::Material::Sidebar, is_light);
+            reg.win_w = win_w;
+            reg.win_h = win_h;
+            reg.x = 0.0;
+            reg.y = y;
+            reg.w = win_w;
+            reg.h = bar_h;
+            reg.radii = [0.0, 0.0, -1.0, -1.0];
+            surf.update(&reg);
+        }
+    }
+
     /// Publishes a full-window Liquid Glass region (ideal for lock screens and onboarding).
     /// Takes `&self` so apps can call it directly from `view(s, cx)` with exact logical `cx.window_size()`.
     pub fn sync_full_window(&self, win_w: f32, win_h: f32, is_light: bool) {
