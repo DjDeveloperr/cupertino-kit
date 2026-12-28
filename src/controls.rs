@@ -7,8 +7,8 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use rune::edit::SecretInput;
 use rune::tok::TextStyle;
 use rune::{
-    Color, Cursor, El, Icon, IntoTextStr, LineCap, Shape, TextEdit, Transition, canvas, col, el,
-    icon, row, secret_input, text, text_input,
+    Color, Cursor, El, Icon, IntoTextStr, LineCap, Pixels, Shape, SurfaceFit, TextEdit, Transition,
+    canvas, col, el, icon, row, secret_input, text, text_input,
 };
 
 use crate::glass::{Tint, glass};
@@ -556,7 +556,7 @@ pub fn countdown_ring(
     let cx = size * 0.5;
     let cy = size * 0.5;
     let radius = (size - stroke_width) * 0.5 - 0.5;
-    let segments: usize = 48;
+    let segments: usize = if size >= 26.0 { 32 } else { 24 };
 
     let mut track_pts = Vec::with_capacity(segments);
     for i in 0..segments {
@@ -602,6 +602,184 @@ const AVATAR_PALETTE: [u32; 8] = [
     0x40C8E0, // Teal
     0x64D2FF, // Sky
 ];
+
+/// How a website favicon or app icon should be framed inside a rounded tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum IconBackdrop {
+    /// Icon already fills its square canvas opaquely (e.g. Netflix, Stripe, AWS) — render
+    /// full-bleed clipped to continuous rounded corners.
+    FullBleed,
+    /// Icon has transparent margins and dark foreground ink (e.g. GitHub, Apple, Linear) —
+    /// render on a crisp pearl-white rounded plate with subtle inset padding so it stays
+    /// legible in Dark Mode.
+    LightPlate,
+    /// Icon has transparent margins with bright/colored ink — render on a subtle neutral
+    /// rounded plate with inset padding.
+    #[default]
+    NeutralPlate,
+}
+
+/// Inspects an RGBA bitmap once on decode to pick the cleanest Apple-style framing plate.
+pub fn classify_icon_backdrop(width: u32, height: u32, rgba: &[u8]) -> IconBackdrop {
+    if width == 0 || height == 0 || rgba.len() < (width as usize * height as usize * 4) {
+        return IconBackdrop::NeutralPlate;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let stride = ((w.max(h)) / 24).max(1);
+
+    let mut edge_total = 0u32;
+    let mut edge_opaque = 0u32;
+    let mut opaque_total = 0u32;
+    let mut dark_opaque = 0u32;
+    let mut lum_sum = 0.0f64;
+
+    for y in (0..h).step_by(stride) {
+        for x in (0..w).step_by(stride) {
+            let idx = (y * w + x) * 4;
+            let r = rgba[idx] as f64;
+            let g = rgba[idx + 1] as f64;
+            let b = rgba[idx + 2] as f64;
+            let a = rgba[idx + 3];
+
+            let is_edge = x < stride || y < stride || x + stride >= w || y + stride >= h;
+            if is_edge {
+                edge_total += 1;
+                if a >= 235 {
+                    edge_opaque += 1;
+                }
+            }
+            if a >= 64 {
+                opaque_total += 1;
+                let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                lum_sum += lum;
+                if lum < 92.0 {
+                    dark_opaque += 1;
+                }
+            }
+        }
+    }
+
+    if edge_total > 0 && (edge_opaque as f32 / edge_total as f32) >= 0.86 {
+        return IconBackdrop::FullBleed;
+    }
+    if opaque_total == 0 {
+        return IconBackdrop::NeutralPlate;
+    }
+    let avg_lum = lum_sum / opaque_total as f64;
+    let dark_ratio = dark_opaque as f32 / opaque_total as f32;
+    if avg_lum < 115.0 || dark_ratio >= 0.55 {
+        IconBackdrop::LightPlate
+    } else {
+        IconBackdrop::NeutralPlate
+    }
+}
+
+/// Renders a website favicon inside an Apple-style continuous rounded-square tile with
+/// automatic contrast-aware backing plate, falling back cleanly to [`monogram_avatar`] when
+/// no favicon is available yet.
+pub fn site_avatar(
+    pixels: Option<&Pixels>,
+    backdrop: IconBackdrop,
+    fallback_name: &str,
+    size: f32,
+    radius: f32,
+    selected: bool,
+    t: Theme,
+) -> El {
+    let Some(px) = pixels else {
+        if !selected {
+            return monogram_avatar(fallback_name, size, radius, t);
+        }
+        let ch = fallback_name
+            .trim()
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .map(|c| c.to_ascii_uppercase())
+            .unwrap_or('?');
+        return el()
+            .size(size, size)
+            .radius(radius)
+            .continuous_corners()
+            .center()
+            .fill(Color::WHITE.alpha(0.22))
+            .border(t.hair, Color::WHITE.alpha(0.18))
+            .child(label(
+                ch.to_string(),
+                TextStyle::new(size * 0.44, 600.0),
+                Color::WHITE,
+            ));
+    };
+
+    match backdrop {
+        IconBackdrop::FullBleed => {
+            let rim = if selected {
+                Color::WHITE.alpha(0.32)
+            } else if t.dark {
+                Color::WHITE.alpha(0.12)
+            } else {
+                Color::BLACK.alpha(0.08)
+            };
+            el().size(size, size)
+                .radius(radius)
+                .continuous_corners()
+                .clip_rounded(radius)
+                .border(t.hair, rim)
+                .pixels_fit(px, SurfaceFit::Fill)
+        }
+        IconBackdrop::LightPlate => {
+            let inset = (size * 0.14).round().clamp(4.0, 8.0);
+            let inner = (size - inset * 2.0).max(12.0);
+            let rim = if selected {
+                Color::WHITE.alpha(0.42)
+            } else if t.dark {
+                Color::WHITE.alpha(0.18)
+            } else {
+                Color::BLACK.alpha(0.08)
+            };
+            el().size(size, size)
+                .radius(radius)
+                .continuous_corners()
+                .center()
+                .fill(Color::srgb(0xF5F5F7))
+                .border(t.hair, rim)
+                .child(
+                    el().size(inner, inner)
+                        .radius((radius - 2.5).max(3.0))
+                        .pixels_fit(px, SurfaceFit::Fit),
+                )
+        }
+        IconBackdrop::NeutralPlate => {
+            let inset = (size * 0.14).round().clamp(4.0, 8.0);
+            let inner = (size - inset * 2.0).max(12.0);
+            let bg = if selected {
+                Color::WHITE.alpha(0.22)
+            } else if t.dark {
+                Color::srgb(0x26262A)
+            } else {
+                Color::WHITE
+            };
+            let rim = if selected {
+                Color::WHITE.alpha(0.26)
+            } else if t.dark {
+                Color::WHITE.alpha(0.10)
+            } else {
+                Color::BLACK.alpha(0.08)
+            };
+            el().size(size, size)
+                .radius(radius)
+                .continuous_corners()
+                .center()
+                .fill(bg)
+                .border(t.hair, rim)
+                .child(
+                    el().size(inner, inner)
+                        .radius((radius - 2.5).max(3.0))
+                        .pixels_fit(px, SurfaceFit::Fit),
+                )
+        }
+    }
+}
 
 /// Crisp Apple-style rounded-square monogram tile derived deterministically from a domain or name.
 pub fn monogram_avatar(name: &str, size: f32, radius: f32, t: Theme) -> El {

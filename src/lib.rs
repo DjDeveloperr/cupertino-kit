@@ -8,8 +8,12 @@
 pub mod controls;
 pub mod glass;
 pub mod icons;
+pub mod power;
 pub mod theme;
 
 pub use controls::*;
-pub use glass::{LibGlassBridge, Tint, docked_pane, glass, glass_btn};
+pub use glass::{
+    LibGlassBridge, Tint, docked_pane, glass, glass_btn, glass_over_compositor, glass_surface,
+};
+pub use power::{CupertinoAppExt, DEFAULT_IMAGE_GPU_BUDGET, next_second_wait, toast_wait};
 pub use theme::{Accent, Appearance, Glass, Theme};

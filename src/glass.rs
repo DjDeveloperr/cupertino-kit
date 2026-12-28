@@ -16,9 +16,13 @@ pub enum Tint {
 }
 
 /// Applies Apple-style Liquid Glass styling: continuous corners, Core Animation contact +
-/// ambient shadows, specular border gradient, inner sheen, and backdrop blur.
+/// ambient shadows, specular border gradient, inner sheen, and optional in-window backdrop blur.
 /// Automatically degrades to an opaque panel when `Theme.glass.solid` is set.
-pub fn glass(e: El, radius: f32, tint: Tint, t: Theme) -> El {
+///
+/// Set `blur_backdrop = false` (or call [`glass_over_compositor`]) when the surface already sits
+/// over a transparent window blurred by `libglass_hypr.so` at the compositor level; this avoids
+/// redundant multi-pass GPU pyramid blurs over empty transparent pixels.
+pub fn glass_surface(e: El, radius: f32, tint: Tint, blur_backdrop: bool, t: Theme) -> El {
     let g = t.glass;
     let fill = match (g.solid, tint) {
         (true, _) => g.opaque,
@@ -47,15 +51,30 @@ pub fn glass(e: El, radius: f32, tint: Tint, t: Theme) -> El {
         })
         .border_gradient(1.0, g.rim_top, g.rim_bottom)
         .fill(fill);
-    if g.solid {
+    if g.solid || !blur_backdrop {
         return e;
     }
-    let sigma = if tint == Tint::Button { 10.0 } else { 22.0 };
+    // Compact blur radius halves mip-pyramid depth and GPU fragment bandwidth while keeping
+    // crisp Apple frosted glass legibility on floating sheets and toasts.
+    let sigma = if tint == Tint::Button { 6.0 } else { 10.0 };
     e.backdrop_blur(
         BackdropBlur::new(sigma)
             .saturate(g.saturate)
             .brightness(g.brighten),
     )
+}
+
+/// Applies Apple-style Liquid Glass styling with an efficient in-window frosted backdrop blur
+/// (best for floating sheets, popovers, and toasts layered over opaque app content).
+pub fn glass(e: El, radius: f32, tint: Tint, t: Theme) -> El {
+    glass_surface(e, radius, tint, true, t)
+}
+
+/// Applies Apple-style Liquid Glass chrome without a redundant in-window GPU blur pass.
+/// Use this for cards sitting directly over a transparent window already blurred by the
+/// Hyprland `libglass` compositor plugin (e.g., lock screens and onboarding).
+pub fn glass_over_compositor(e: El, radius: f32, tint: Tint, t: Theme) -> El {
+    glass_surface(e, radius, tint, false, t)
 }
 
 /// Flat full-height docked macOS 26/27 sidebar or inspector pane: flush to the window edge
@@ -80,7 +99,7 @@ pub fn docked_pane(e: El, divider_side: Side, blur_content: bool, t: Theme) -> E
         return e;
     }
     e.backdrop_blur(
-        BackdropBlur::new(22.0)
+        BackdropBlur::new(12.0)
             .saturate(g.saturate)
             .brightness(g.brighten),
     )
