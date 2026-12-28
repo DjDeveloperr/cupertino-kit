@@ -1,5 +1,7 @@
 //! Liquid Glass chrome primitives and automatic Hyprland `libglass` SHM bridge.
 
+use std::sync::Mutex;
+
 use rune::{BackdropBlur, Color, El, Icon, Shadow, Side};
 
 use crate::controls::{button_box, ic};
@@ -103,7 +105,7 @@ pub fn glass_btn(key: &str, i: &'static Icon, title: &str, t: Theme) -> El {
 pub struct LibGlassBridge {
     #[cfg(feature = "libglass")]
     surface: Option<libglass::GlassSurface>,
-    last_state: Option<GlassPublishKey>,
+    last_state: Mutex<Option<GlassPublishKey>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -132,7 +134,7 @@ impl LibGlassBridge {
         Self {
             #[cfg(feature = "libglass")]
             surface,
-            last_state: None,
+            last_state: Mutex::new(None),
         }
     }
 
@@ -152,7 +154,8 @@ impl LibGlassBridge {
     }
 
     /// Publishes a left docked sidebar region (rounded outer corners, flush square inner edge).
-    pub fn sync_sidebar(&mut self, win_w: f32, win_h: f32, sidebar_w: f32, is_light: bool) {
+    /// Takes `&self` so apps can call it directly from `view(s, cx)` with exact logical `cx.window_size()`.
+    pub fn sync_sidebar(&self, win_w: f32, win_h: f32, sidebar_w: f32, is_light: bool) {
         let key = GlassPublishKey {
             win_w: win_w.round().max(0.0) as u32,
             win_h: win_h.round().max(0.0) as u32,
@@ -164,10 +167,12 @@ impl LibGlassBridge {
             is_light,
             visible: sidebar_w > 1.0 && win_w > 1.0 && win_h > 1.0,
         };
-        if self.last_state == Some(key) {
-            return;
+        if let Ok(mut guard) = self.last_state.lock() {
+            if *guard == Some(key) {
+                return;
+            }
+            *guard = Some(key);
         }
-        self.last_state = Some(key);
         #[cfg(feature = "libglass")]
         if let Some(surf) = &self.surface {
             if !key.visible {
@@ -187,7 +192,8 @@ impl LibGlassBridge {
     }
 
     /// Publishes a full-window Liquid Glass region (ideal for lock screens and onboarding).
-    pub fn sync_full_window(&mut self, win_w: f32, win_h: f32, is_light: bool) {
+    /// Takes `&self` so apps can call it directly from `view(s, cx)` with exact logical `cx.window_size()`.
+    pub fn sync_full_window(&self, win_w: f32, win_h: f32, is_light: bool) {
         let key = GlassPublishKey {
             win_w: win_w.round().max(0.0) as u32,
             win_h: win_h.round().max(0.0) as u32,
@@ -199,10 +205,12 @@ impl LibGlassBridge {
             is_light,
             visible: win_w > 1.0 && win_h > 1.0,
         };
-        if self.last_state == Some(key) {
-            return;
+        if let Ok(mut guard) = self.last_state.lock() {
+            if *guard == Some(key) {
+                return;
+            }
+            *guard = Some(key);
         }
-        self.last_state = Some(key);
         #[cfg(feature = "libglass")]
         if let Some(surf) = &self.surface {
             if !key.visible {
@@ -222,23 +230,25 @@ impl LibGlassBridge {
     }
 
     /// Clears the published region (e.g. under Reduce Transparency).
-    pub fn clear(&mut self) {
-        if let Some(prev) = self.last_state
-            && !prev.visible
-        {
-            return;
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.last_state.lock() {
+            if let Some(prev) = *guard
+                && !prev.visible
+            {
+                return;
+            }
+            *guard = Some(GlassPublishKey {
+                win_w: 0,
+                win_h: 0,
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+                full_window: false,
+                is_light: false,
+                visible: false,
+            });
         }
-        self.last_state = Some(GlassPublishKey {
-            win_w: 0,
-            win_h: 0,
-            x: 0,
-            y: 0,
-            w: 0,
-            h: 0,
-            full_window: false,
-            is_light: false,
-            visible: false,
-        });
         #[cfg(feature = "libglass")]
         if let Some(surf) = &self.surface {
             surf.set_inactive();
