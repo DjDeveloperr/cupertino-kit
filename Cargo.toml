@@ -1,0 +1,33 @@
+[package]
+name = "cupertino-kit"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Dj <DjDeveloperr>"]
+description = "Shared macOS Liquid Glass UI kit for Rune + libglass desktop apps on Linux"
+repository = "https://github.com/DjDeveloperr/cupertino-kit"
+keywords = ["macos", "liquid-glass", "ui", "rune", "linux"]
+categories = ["gui"]
+
+[features]
+default = ["libglass"]
+libglass = ["dep:libglass"]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
+libglass = { git = "https://github.com/DjDeveloperr/libglass", rev = "3e9f3fa", package = "libglass", optional = true }
+serde = { version = "1", features = ["derive"] }
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

@@ -1,0 +1,726 @@
+//! Reusable Apple-native controls for Rune: inset grouped cards, sidebar category tiles,
+//! live vector 2FA countdown rings, search & secret fields, sliding switches, monogram avatars,
+//! buttons, badges, floating glass toasts, modal sheets, and empty states.
+
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+use rune::edit::SecretInput;
+use rune::tok::TextStyle;
+use rune::{
+    Color, Cursor, El, Icon, IntoTextStr, LineCap, Shape, TextEdit, Transition, canvas, col, el,
+    icon, row, secret_input, text, text_input,
+};
+
+use crate::glass::{Tint, glass};
+use crate::icons;
+use crate::theme::{self, Theme};
+
+// ── Layout & Text Helpers ────────────────────────────────────────────────────
+
+pub trait ChildOpt {
+    fn child_opt(self, c: Option<El>) -> El;
+}
+
+impl ChildOpt for El {
+    fn child_opt(self, c: Option<El>) -> El {
+        match c {
+            Some(c) => self.child(c),
+            None => self,
+        }
+    }
+}
+
+pub fn pin_fill(e: El) -> El {
+    e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+}
+
+pub fn flex_col() -> El {
+    col().grow(1.0).shrink().min_w(0.0)
+}
+
+pub fn flex_row() -> El {
+    row().grow(1.0).shrink().min_w(0.0)
+}
+
+pub fn spacer() -> El {
+    el().grow(1.0).shrink()
+}
+
+pub fn label(s: impl IntoTextStr, font: TextStyle, color: Color) -> El {
+    text(s).font(font).color(color)
+}
+
+pub fn label_trunc(s: impl IntoTextStr, font: TextStyle, color: Color) -> El {
+    text(s).font(font).color(color).w_full().truncate()
+}
+
+pub fn label_wrap(s: impl IntoTextStr, font: TextStyle, color: Color) -> El {
+    text(s).font(font).color(color).w_full().wrap()
+}
+
+pub fn ic(i: &'static Icon, size: f32, color: Color) -> El {
+    icon(i, size).color(color)
+}
+
+pub fn divider(t: Theme) -> El {
+    el().w_full().h(t.hair).fill(t.sep)
+}
+
+pub fn divider_subtle(t: Theme) -> El {
+    el().w_full().h(t.hair).fill(t.sep_subtle)
+}
+
+pub fn inset_divider(indent: f32, t: Theme) -> El {
+    el().w_full()
+        .pl(indent)
+        .child(el().w_full().h(t.hair).fill(t.sep_subtle))
+}
+
+pub fn v_sep(h: f32, color: Color, t: Theme) -> El {
+    el().w(t.hair).h(h).fill(color).a11y_hidden()
+}
+
+// ── Buttons & Badges ─────────────────────────────────────────────────────────
+
+pub const TOOLBAR_H: f32 = 32.0;
+pub const TOOLBAR_R: f32 = 8.0;
+
+pub fn button_box(key: &str, w: f32, h: f32, r: f32, title: &str) -> El {
+    el().key(key)
+        .size(w, h)
+        .radius(r)
+        .continuous_corners()
+        .center()
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+}
+
+pub fn icon_btn(key: &str, i: &'static Icon, size: f32, color: Color, title: &str, t: Theme) -> El {
+    let b = (size + 14.0).max(28.0);
+    button_box(key, b, b, 7.0, title)
+        .hover(t.hover)
+        .press(t.press)
+        .press_scale(0.94)
+        .motion(theme::SNAP)
+        .child(ic(i, size, color))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pill_btn(
+    key: &str,
+    i: Option<&'static Icon>,
+    title: &str,
+    h: f32,
+    px: f32,
+    fill: Color,
+    ink: Color,
+    hover: Color,
+    press: Color,
+    border: Option<(f32, Color)>,
+) -> El {
+    let mut r = row()
+        .key(key)
+        .h(h)
+        .px(px)
+        .gap(7.0)
+        .center_y()
+        .justify_center()
+        .radius(8.0)
+        .continuous_corners()
+        .fill(fill)
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .hover(hover)
+        .press(press)
+        .press_scale(0.97)
+        .motion(theme::SNAP);
+    if let Some((bw, bc)) = border {
+        r = r.border(bw, bc);
+    }
+    r.child_opt(i.map(|i| ic(i, 14.0, ink)))
+        .child(label(title, theme::BODY_STRONG, ink))
+}
+
+pub fn accent_btn(key: &str, i: Option<&'static Icon>, title: &str, t: Theme) -> El {
+    pill_btn(
+        key,
+        i,
+        title,
+        34.0,
+        18.0,
+        t.accent,
+        Color::WHITE,
+        Color::WHITE.alpha(0.12),
+        Color::BLACK.alpha(0.12),
+        None,
+    )
+}
+
+pub fn secondary_btn(key: &str, i: Option<&'static Icon>, title: &str, t: Theme) -> El {
+    pill_btn(
+        key,
+        i,
+        title,
+        34.0,
+        15.0,
+        t.control,
+        t.text,
+        t.hover,
+        t.press,
+        Some((t.hair, t.sep)),
+    )
+}
+
+pub fn destructive_btn(key: &str, i: Option<&'static Icon>, title: &str, t: Theme) -> El {
+    pill_btn(
+        key,
+        i,
+        title,
+        34.0,
+        15.0,
+        t.red.alpha(if t.dark { 0.18 } else { 0.12 }),
+        t.red,
+        t.red.alpha(if t.dark { 0.26 } else { 0.18 }),
+        t.red.alpha(0.32),
+        Some((t.hair, t.red.alpha(0.30))),
+    )
+}
+
+/// Compact 32 pt macOS toolbar action button.
+pub fn toolbar_btn(key: &str, i: Option<&'static Icon>, title: &str, t: Theme) -> El {
+    row()
+        .key(key)
+        .h(TOOLBAR_H)
+        .px(11.0)
+        .gap(6.0)
+        .center_y()
+        .justify_center()
+        .radius(TOOLBAR_R)
+        .continuous_corners()
+        .fill(t.surface)
+        .border(t.hair, t.sep)
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .hover(t.hover)
+        .press(t.press)
+        .press_scale(0.98)
+        .motion(theme::SNAP)
+        .child_opt(i.map(|i| ic(i, 13.0, t.text2)))
+        .child(label(title, theme::SMALL_STRONG, t.text))
+}
+
+/// Small subtle pill badge (e.g. "Passkey", "2FA", "Hardware TPM").
+pub fn pill_badge(text_str: impl IntoTextStr, tint: Color, bg_alpha: f32) -> El {
+    row()
+        .h(20.0)
+        .px(7.5)
+        .center_y()
+        .radius(10.0)
+        .fill(tint.alpha(bg_alpha))
+        .child(label(text_str, theme::CAPTION, tint))
+}
+
+// ── Inputs & Switches ────────────────────────────────────────────────────────
+
+/// Recessed macOS search pill with magnifying glass icon and optional clear button.
+pub fn search_field<S: 'static>(
+    key: &str,
+    input_key: &str,
+    clear_key: &str,
+    placeholder: &str,
+    edit: &TextEdit,
+    on_edit: impl Fn(&mut S) -> &mut TextEdit + 'static,
+    on_clear: impl Fn(&mut S) + 'static,
+    t: Theme,
+) -> El {
+    let has_text = !edit.text.trim().is_empty();
+    let input = text_input(edit, theme::BODY)
+        .key(input_key)
+        .label(placeholder)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .single_line()
+        .placeholder(placeholder, t.text3)
+        .color(t.text)
+        .on_edit(on_edit);
+
+    let clear = has_text.then(|| {
+        button_box(clear_key, 18.0, 18.0, 9.0, "Clear search")
+            .fill(t.text3.alpha(0.24))
+            .hover(t.text3.alpha(0.38))
+            .press_scale(0.92)
+            .motion(theme::SNAP)
+            .on_press(on_clear)
+            .child(ic(&icons::CLOSE, 9.5, t.text))
+    });
+
+    row()
+        .key(key)
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .gap(7.0)
+        .center_y()
+        .radius(9.0)
+        .continuous_corners()
+        .fill(if t.dark {
+            Color::WHITE.alpha(0.08)
+        } else {
+            Color::BLACK.alpha(0.055)
+        })
+        .border(t.hair, t.sep_subtle)
+        .child(ic(&icons::SEARCH, 13.5, t.text3))
+        .child(input)
+        .child_opt(clear)
+}
+
+/// Recessed rounded single-line Apple text field with top caption label.
+pub fn labeled_text_field<S: 'static>(
+    key: &str,
+    input_key: &str,
+    field_label: &str,
+    placeholder: &str,
+    edit: &TextEdit,
+    on_edit: impl Fn(&mut S) -> &mut TextEdit + 'static,
+    on_submit: Option<impl Fn(&mut S, &mut rune::Tx) + 'static>,
+    t: Theme,
+) -> El {
+    let mut input = text_input(edit, theme::BODY)
+        .key(input_key)
+        .label(field_label)
+        .w_full()
+        .single_line()
+        .placeholder(placeholder, t.text3)
+        .color(t.text)
+        .on_edit(on_edit);
+    if let Some(sub) = on_submit {
+        input = input.on_submit(sub);
+    }
+    col()
+        .key(key)
+        .w_full()
+        .gap(6.0)
+        .child(label(field_label, theme::SMALL_STRONG, t.text2))
+        .child(
+            row()
+                .w_full()
+                .h(38.0)
+                .px(12.0)
+                .center_y()
+                .radius(10.0)
+                .continuous_corners()
+                .fill(t.surface_alt)
+                .border(t.hair, t.sep)
+                .child(input),
+        )
+}
+
+/// Recessed rounded single-line Apple secret/password field backed by Rune's `SecretInput`.
+pub fn labeled_secret_field<S: 'static>(
+    key: &str,
+    input_key: &str,
+    field_label: &str,
+    placeholder: &str,
+    secret: &SecretInput,
+    on_edit: impl Fn(&mut S) -> &mut SecretInput + 'static,
+    on_submit: Option<impl Fn(&mut S, &mut rune::Tx) + 'static>,
+    t: Theme,
+) -> El {
+    let mut input = secret_input(secret, theme::BODY)
+        .key(input_key)
+        .label(field_label)
+        .w_full()
+        .placeholder(placeholder, t.text3)
+        .color(t.text)
+        .on_secret_edit(on_edit);
+    if let Some(sub) = on_submit {
+        input = input.on_submit(sub);
+    }
+    col()
+        .key(key)
+        .w_full()
+        .gap(6.0)
+        .child(label(field_label, theme::SMALL_STRONG, t.text2))
+        .child(
+            row()
+                .w_full()
+                .h(38.0)
+                .px(12.0)
+                .center_y()
+                .radius(10.0)
+                .continuous_corners()
+                .fill(t.surface_alt)
+                .border(t.hair, t.sep)
+                .child(input),
+        )
+}
+
+/// Authentic macOS sliding pill toggle switch.
+pub fn switch_control(key: &str, on: bool, a11y_label: &str, t: Theme) -> El {
+    let track_w = 38.0;
+    let track_h = 22.0;
+    let knob = 18.0;
+    let pad = 2.0;
+    let knob_x = if on { track_w - knob - pad } else { pad };
+    el().key(key)
+        .size(track_w, track_h)
+        .radius(track_h * 0.5)
+        .fill(if on { t.accent } else { t.control })
+        .border(t.hair, if on { t.accent } else { t.sep })
+        .role("switch")
+        .label(a11y_label)
+        .checked(on)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .motion(theme::SNAP)
+        .child(
+            el().key(format!("{key}-knob"))
+                .pin(Some(knob_x), Some(pad), None, None)
+                .size(knob, knob)
+                .radius(knob * 0.5)
+                .fill(Color::WHITE)
+                .motion(theme::SNAP),
+        )
+}
+
+// ── macOS Passwords Category Tile & Inset Grouped Cards ──────────────────────
+
+/// Authentic Apple Passwords / Reminders 2-column sidebar category tile:
+/// colored circular SF-symbol badge at top-left, bold tabular count at top-right,
+/// and crisp category title below.
+#[allow(clippy::too_many_arguments)]
+pub fn category_tile(
+    key: &str,
+    sym: &'static Icon,
+    badge_color: Color,
+    title: &str,
+    count: usize,
+    active: bool,
+    t: Theme,
+) -> El {
+    let fill = if active {
+        badge_color
+    } else if t.dark {
+        Color::WHITE.alpha(0.085)
+    } else {
+        Color::WHITE.alpha(0.72)
+    };
+    let hover = if active {
+        badge_color
+    } else if t.dark {
+        Color::WHITE.alpha(0.13)
+    } else {
+        Color::WHITE.alpha(0.92)
+    };
+    let border_color = if active {
+        Color::WHITE.alpha(0.24)
+    } else {
+        t.sep_subtle
+    };
+    let circle_fill = if active { Color::WHITE } else { badge_color };
+    let icon_color = if active { badge_color } else { Color::WHITE };
+    let title_color = if active { Color::WHITE } else { t.text2 };
+    let count_color = if active { Color::WHITE } else { t.text };
+
+    col()
+        .key(key)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h(72.0)
+        .px(11.0)
+        .py(9.0)
+        .justify_between()
+        .radius(12.0)
+        .continuous_corners()
+        .fill(fill)
+        .border(t.hair, border_color)
+        .role("tab")
+        .label(format!("{title}, {count}"))
+        .a11y_selected(active)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .hover(hover)
+        .press_scale(0.97)
+        .motion(theme::SNAP)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    el().size(28.0, 28.0)
+                        .radius(14.0)
+                        .center()
+                        .fill(circle_fill)
+                        .child(ic(sym, 14.5, icon_color)),
+                )
+                .child(label(count.to_string(), theme::TILE_COUNT, count_color)),
+        )
+        .child(label_trunc(title, theme::SMALL_STRONG, title_color))
+}
+
+/// Apple macOS Settings / Passwords inset-grouped card container.
+/// Automatically inserts subtle hairline dividers between child rows.
+pub fn inset_group(
+    key: &str,
+    header: Option<&str>,
+    footer: Option<&str>,
+    rows: Vec<El>,
+    t: Theme,
+) -> El {
+    let mut card = col()
+        .w_full()
+        .radius(12.0)
+        .continuous_corners()
+        .fill(t.surface)
+        .border(t.hair, t.sep)
+        .clip_rounded(12.0);
+    let total = rows.len();
+    for (idx, r) in rows.into_iter().enumerate() {
+        card = card.child(r);
+        if idx + 1 < total {
+            card = card.child(inset_divider(16.0, t));
+        }
+    }
+    col()
+        .key(key)
+        .w_full()
+        .gap(7.0)
+        .child_opt(header.map(|h| {
+            el().px(4.0)
+                .child(label(h.to_uppercase(), theme::SECTION_LABEL, t.text3))
+        }))
+        .child(card)
+        .child_opt(footer.map(|f| el().px(4.0).child(label_wrap(f, theme::CAPTION, t.text3))))
+}
+
+/// Standard two-column detail row inside an [`inset_group`] with a left label, primary value,
+/// and optional trailing action widget(s).
+pub fn inset_row(
+    key: &str,
+    row_label: &str,
+    value_el: El,
+    trailing: Option<El>,
+    t: Theme,
+) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .min_h(46.0)
+        .px(16.0)
+        .py(10.0)
+        .gap(12.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(row_label, theme::CAPTION, t.text3))
+                .child(value_el),
+        )
+        .child_opt(trailing)
+}
+
+// ── Live 2FA Radial Countdown Ring (GPU Vector Canvas) ───────────────────────
+
+/// Smooth Apple-style circular radial countdown timer for 2FA TOTP verification codes.
+/// Draws a crisp track circle and a clockwise arc sweeping from 12 o'clock, automatically
+/// shifting to amber/red when `remaining_secs <= 5.0`.
+pub fn countdown_ring(
+    remaining_secs: f32,
+    period_secs: f32,
+    size: f32,
+    stroke_width: f32,
+    t: Theme,
+) -> El {
+    let period = period_secs.max(1.0);
+    let frac = (remaining_secs / period).clamp(0.0, 1.0);
+    let active_color = if remaining_secs <= 5.0 {
+        t.red
+    } else if remaining_secs <= 10.0 {
+        t.orange
+    } else {
+        t.accent
+    };
+
+    let cx = size * 0.5;
+    let cy = size * 0.5;
+    let radius = (size - stroke_width) * 0.5 - 0.5;
+    let segments: usize = 48;
+
+    let mut track_pts = Vec::with_capacity(segments);
+    for i in 0..segments {
+        let a = -FRAC_PI_2 + TAU * (i as f32 / segments as f32);
+        track_pts.push([cx + radius * a.cos(), cy + radius * a.sin()]);
+    }
+
+    let mut shape = Shape::new().stroke_with(track_pts, true, stroke_width, LineCap::Round, t.track);
+
+    if frac > 0.01 {
+        let arc_steps = ((segments as f32 * frac).ceil() as usize).max(2);
+        let mut arc_pts = Vec::with_capacity(arc_steps + 1);
+        for i in 0..=arc_steps {
+            let u = (i as f32 / arc_steps as f32) * frac;
+            let a = -FRAC_PI_2 + TAU * u;
+            arc_pts.push([cx + radius * a.cos(), cy + radius * a.sin()]);
+        }
+        shape = shape.stroke_with(arc_pts, false, stroke_width, LineCap::Round, active_color);
+    }
+
+    let secs_label = (remaining_secs.ceil().max(0.0) as u32).to_string();
+    el().size(size, size)
+        .center()
+        .child(pin_fill(canvas(shape).size(size, size)))
+        .child_opt((size >= 26.0).then(|| {
+            label(
+                secs_label,
+                TextStyle::new((size * 0.34).clamp(9.0, 12.0), 650.0).features("tnum"),
+                if remaining_secs <= 5.0 { t.red } else { t.text2 },
+            )
+        }))
+}
+
+// ── Deterministic Monogram Avatar ────────────────────────────────────────────
+
+const AVATAR_PALETTE: [u32; 8] = [
+    0x0A84FF, // Blue
+    0x5E5CE6, // Indigo
+    0xBF5AF2, // Purple
+    0xFF375F, // Pink
+    0xFF9F0A, // Orange
+    0x30D158, // Green
+    0x40C8E0, // Teal
+    0x64D2FF, // Sky
+];
+
+/// Crisp Apple-style rounded-square monogram tile derived deterministically from a domain or name.
+pub fn monogram_avatar(name: &str, size: f32, radius: f32, t: Theme) -> El {
+    let cleaned = name
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_start_matches("www.");
+    let ch = cleaned
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .unwrap_or('?')
+        .to_ascii_uppercase();
+    let hash = cleaned
+        .bytes()
+        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    let base = Color::srgb(AVATAR_PALETTE[(hash as usize) % AVATAR_PALETTE.len()]);
+    let bg = if t.dark {
+        base.alpha(0.24)
+    } else {
+        base.alpha(0.15)
+    };
+    let fg = if t.dark {
+        base.mix(Color::WHITE, 0.32)
+    } else {
+        base.mix(Color::BLACK, 0.12)
+    };
+    el().size(size, size)
+        .radius(radius)
+        .continuous_corners()
+        .center()
+        .fill(bg)
+        .border(t.hair, base.alpha(if t.dark { 0.36 } else { 0.24 }))
+        .child(label(
+            ch.to_string(),
+            TextStyle::new(size * 0.46, 680.0),
+            fg,
+        ))
+}
+
+// ── Toasts, Empty States & Modal Sheets ──────────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastKind {
+    Success,
+    Info,
+    Error,
+}
+
+/// Floating Liquid Glass confirmation toast pill ("Copied Password", "Synced 517 items").
+pub fn toast_capsule(message: &str, kind: ToastKind, t: Theme) -> El {
+    let (sym, color) = match kind {
+        ToastKind::Success => (&icons::CHECK, t.green),
+        ToastKind::Info => (&icons::INFO, t.accent_text),
+        ToastKind::Error => (&icons::ALERT, t.red),
+    };
+    let inner = row()
+        .h(38.0)
+        .px(15.0)
+        .gap(8.0)
+        .center_y()
+        .role("status")
+        .label(message)
+        .child(ic(sym, 14.5, color))
+        .child(label(message, theme::SMALL_STRONG, t.text));
+
+    let rise = Transition::offset(0.0, 10.0).combined(Transition::opacity());
+    let (fade_in, fade_out) = theme::quick_fade();
+    glass(inner, 19.0, Tint::Bar, t)
+        .transition(rise)
+        .transition_motion(theme::GLIDE, theme::GLIDE_EXIT)
+        .transition_opacity_motion(fade_in, fade_out)
+}
+
+/// Centered Apple empty-state placeholder with large muted glyph, headline, and subtitle.
+pub fn empty_state(
+    sym: &'static Icon,
+    title: &str,
+    subtitle: &str,
+    action: Option<El>,
+    t: Theme,
+) -> El {
+    col()
+        .grow(1.0)
+        .w_full()
+        .h_full()
+        .center()
+        .px(32.0)
+        .gap(10.0)
+        .child(
+            el().size(56.0, 56.0)
+                .radius(16.0)
+                .continuous_corners()
+                .center()
+                .fill(t.control)
+                .child(ic(sym, 26.0, t.text3)),
+        )
+        .child(label(title, theme::HEADLINE, t.text))
+        .child(
+            label_wrap(subtitle, theme::BODY, t.text2)
+                .max_w(320.0),
+        )
+        .child_opt(action.map(|a| el().pt(6.0).child(a)))
+}
+
+/// Centered Liquid Glass sheet over a subtle dimmed backdrop.
+pub fn modal_sheet(key: &str, width: f32, content: El, t: Theme) -> El {
+    let card = glass(
+        col().w(width).px(24.0).py(24.0).gap(16.0).child(content),
+        16.0,
+        Tint::Bar,
+        t,
+    )
+    .transition(Transition::scale(0.95).combined(Transition::opacity()))
+    .transition_motion(theme::SHEET_IN, theme::POPOVER_OUT);
+
+    pin_fill(el().key(key))
+        .fill(Color::BLACK.alpha(if t.dark { 0.56 } else { 0.28 }))
+        .center()
+        .child(card)
+        .raise()
+}
