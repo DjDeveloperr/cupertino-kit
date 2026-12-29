@@ -324,6 +324,51 @@ impl LibGlassBridge {
         ]);
     }
 
+    /// Converts zoomed view-point geometry back into window points when `Cx::zoom(zoom)` is
+    /// active, then publishes docked left/right panes.
+    pub fn sync_panes_zoomed(
+        &self,
+        win_w: f32,
+        win_h: f32,
+        sidebar_w: f32,
+        inspector_w: f32,
+        zoom: f32,
+        is_light: bool,
+    ) {
+        let k = if zoom.is_finite() && zoom > 0.0 {
+            zoom
+        } else {
+            1.0
+        };
+        self.sync_panes(
+            win_w * k,
+            win_h * k,
+            sidebar_w * k,
+            inspector_w * k,
+            is_light,
+        );
+    }
+
+    pub fn sync_sidebar_zoomed(
+        &self,
+        win_w: f32,
+        win_h: f32,
+        sidebar_w: f32,
+        zoom: f32,
+        is_light: bool,
+    ) {
+        self.sync_panes_zoomed(win_w, win_h, sidebar_w, 0., zoom, is_light);
+    }
+
+    pub fn sync_full_window_zoomed(&self, win_w: f32, win_h: f32, zoom: f32, is_light: bool) {
+        let k = if zoom.is_finite() && zoom > 0.0 {
+            zoom
+        } else {
+            1.0
+        };
+        self.sync_full_window(win_w * k, win_h * k, is_light);
+    }
+
     /// Call on visibility changes even if no more frames are scheduled. When true,
     /// skip publishing until the window is visible and transparency is enabled.
     pub fn clear_when_inactive(&self, visible: bool, reduced_transparency: bool) -> bool {
@@ -388,5 +433,15 @@ mod tests {
         b.sync_panes(900., 580., 185., 260., true);
         assert!(b.clear_when_inactive(true, true));
         assert_eq!(*b.slots.lock().unwrap(), [None, None]);
+
+        // Zoomed view points (0.8x on a 1000x600 window -> 1250x750 view points) convert back
+        // to exact 1000x600 window points for compositor window-size matching.
+        b.sync_sidebar_zoomed(1250., 750., 250., 0.8, false);
+        let [Some((_, left_reg)), None] = *b.slots.lock().unwrap() else {
+            panic!()
+        };
+        assert!((left_reg.window[0] - 1000.).abs() < 0.01);
+        assert!((left_reg.window[1] - 600.).abs() < 0.01);
+        assert!((left_reg.rect[2] - 200.).abs() < 0.01);
     }
 }

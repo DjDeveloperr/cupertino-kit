@@ -7,7 +7,36 @@
 
 use std::time::{Duration, Instant};
 
-use rune::{App, GpuBudget, GpuMemoryPolicy, wgpu};
+use rune::{App, Cx, GpuBudget, GpuMemoryPolicy, wgpu};
+
+/// Extension helpers for `cupertino-kit` Rune view contexts.
+pub trait CupertinoCxExt {
+    /// Follows the desktop's configured text-scaling factor (`org.gnome.desktop.interface`
+    /// `text-scaling-factor` on Linux via XDG Settings portal / GSettings,
+    /// `UISettings.TextScaleFactor` on Windows, Dynamic Type on iOS, or `RUNE_TEXT_SCALE` in
+    /// headless captures) by applying it as Rune UI zoom (`Cx::zoom`), returning the applied
+    /// zoom factor (`1.0` unzoomed).
+    ///
+    /// Call this near the top of `view()` and pass the returned factor to
+    /// [`crate::LibGlassBridge::sync_sidebar_zoomed`] /
+    /// [`crate::LibGlassBridge::sync_panes_zoomed`] /
+    /// [`crate::LibGlassBridge::sync_full_window_zoomed`] so compositor glass regions remain
+    /// aligned in window points.
+    fn apply_system_scale(&mut self) -> f32;
+}
+
+impl<S> CupertinoCxExt for Cx<S> {
+    fn apply_system_scale(&mut self) -> f32 {
+        let scale = self.system_text_scale();
+        let clean = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        self.zoom(clean);
+        clean
+    }
+}
 
 /// Default bounded GPU residency budget for UI textures (favicons, small avatars, icons).
 /// Keeps `<= 64 px` icons packed on shared atlas pages while preventing unbounded VRAM growth.
@@ -292,5 +321,31 @@ mod tests {
         for activity in [Hidden, Sleeping] {
             assert_eq!(deadline_wait(activity, Instant::now()), None);
         }
+    }
+
+    #[test]
+    fn apply_system_scale_tracks_os_text_scaling_factor() {
+        use rune::{Env, Runtime, el};
+
+        let mut rt = Runtime::new(
+            (),
+            |_: &(), cx: &mut Cx<()>| {
+                let _ = cx.apply_system_scale();
+                el().w_full().h_full()
+            },
+            (1000.0, 600.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert_eq!(rt.zoom(), 1.0);
+        assert_eq!(rt.viewport(), (1000.0, 600.0));
+        assert_eq!(rt.env().scale, 2.0);
+
+        rt.set_system_text_scale(0.8);
+        rt.frame(1.0 / 60.0);
+        assert!((rt.zoom() - 0.8).abs() < 1e-5);
+        assert!((rt.viewport().0 - 1250.0).abs() < 0.01);
+        assert!((rt.viewport().1 - 750.0).abs() < 0.01);
+        assert!((rt.env().scale - 1.6).abs() < 1e-5);
     }
 }
