@@ -1,6 +1,9 @@
 //! Liquid Glass chrome primitives and automatic Hyprland `libglass` SHM bridge.
 
+#[cfg(feature = "libglass")]
 use std::sync::Mutex;
+
+use crate::power::MaterialPolicy;
 
 use rune::{BackdropBlur, Color, El, Icon, Shadow, Side};
 
@@ -13,6 +16,26 @@ pub enum Tint {
     Panel,
     Bar,
     Button,
+}
+
+/// Apply the policy selected by MotionPolicy. A solid theme always wins.
+/// Compositor surfaces should only be used over a published transparent region.
+pub fn material_surface(e: El, radius: f32, tint: Tint, policy: MaterialPolicy, t: Theme) -> El {
+    match policy {
+        MaterialPolicy::Compositor => glass_over_compositor(e, radius, tint, t),
+        MaterialPolicy::LocalBlur => glass(e, radius, tint, t),
+        MaterialPolicy::Opaque | MaterialPolicy::Tinted => {
+            let alpha = if t.glass.solid || policy == MaterialPolicy::Opaque {
+                1.0
+            } else {
+                0.94
+            };
+            e.radius(radius)
+                .continuous_corners()
+                .fill(t.glass.opaque.alpha(alpha))
+                .border(t.hair, t.sep)
+        }
+    }
 }
 
 /// Applies Apple-style Liquid Glass styling: continuous corners, Core Animation contact +
@@ -123,48 +146,100 @@ pub fn glass_btn(key: &str, i: &'static Icon, title: &str, t: Theme) -> El {
 /// mode.
 pub struct LibGlassBridge {
     #[cfg(feature = "libglass")]
-    surface: Option<libglass::GlassSurface>,
-    last_state: Mutex<Option<GlassPublishKey>>,
+    bridge: Option<libglass::GlassBridge>,
+    #[cfg(feature = "libglass")]
+    surface_id: u32,
+    #[cfg(feature = "libglass")]
+    slots: Mutex<[Option<(usize, Region)>; 2]>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct GlassPublishKey {
-    win_w: u32,
-    win_h: u32,
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
-    full_window: bool,
-    is_light: bool,
-    visible: bool,
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Window,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Region {
+    edge: Edge,
+    window: [f32; 2],
+    rect: [f32; 4],
+    light: bool,
+}
+
+impl Region {
+    fn new(edge: Edge, w: f32, h: f32, extent: f32, light: bool) -> Option<Self> {
+        if ![w, h, extent].iter().all(|x| x.is_finite() && *x > 1.0) {
+            return None;
+        }
+        let width = extent.min(w);
+        let height = extent.min(h);
+        let rect = match edge {
+            Edge::Left => [0., 0., width, h],
+            Edge::Right => [w - width, 0., width, h],
+            Edge::Top => [0., 0., w, height],
+            Edge::Bottom => [0., h - height, w, height],
+            Edge::Window => [0., 0., w, h],
+        };
+        Some(Self {
+            edge,
+            window: [w, h],
+            rect,
+            light,
+        })
+    }
+
+    #[cfg(feature = "libglass")]
+    fn glass(self) -> libglass::GlassRegion {
+        let [w, h] = self.window;
+        let [x, y, rw, rh] = self.rect;
+        let radii = match self.edge {
+            Edge::Left => [-1., 0., 0., -1.],
+            Edge::Right => [0., -1., -1., 0.],
+            Edge::Top => [-1., -1., 0., 0.],
+            Edge::Bottom => [0., 0., -1., -1.],
+            Edge::Window => [-1.; 4],
+        };
+        let material = if self.edge == Edge::Window {
+            libglass::Material::Window
+        } else {
+            libglass::Material::Sidebar
+        };
+        libglass::GlassRegion::preset(material, self.light)
+            .with_window_size(w, h)
+            .with_rect(x, y, rw, rh)
+            .with_radii(radii)
+    }
 }
 
 impl LibGlassBridge {
+    /// Each region receives its own slot, even across bridges with the same ID.
     pub fn open(surface_id: u32) -> Self {
-        #[cfg(feature = "libglass")]
-        let surface = if rune::is_headless() {
-            None
-        } else {
-            libglass::GlassSurface::open(surface_id)
-        };
         #[cfg(not(feature = "libglass"))]
         let _ = surface_id;
         Self {
             #[cfg(feature = "libglass")]
-            surface,
-            last_state: Mutex::new(None),
+            bridge: if rune::is_headless() {
+                None
+            } else {
+                libglass::GlassBridge::open()
+            },
+            #[cfg(feature = "libglass")]
+            surface_id,
+            #[cfg(feature = "libglass")]
+            slots: Mutex::default(),
         }
     }
 
-    /// True if the Hyprland `libglass_hypr.so` compositor plugin is actively running.
     pub fn plugin_alive(&self) -> bool {
         #[cfg(feature = "libglass")]
         {
-            self.surface
+            self.bridge
                 .as_ref()
-                .map(|s| s.is_plugin_alive())
-                .unwrap_or(false)
+                .is_some_and(libglass::GlassBridge::is_plugin_alive)
         }
         #[cfg(not(feature = "libglass"))]
         {
@@ -172,180 +247,146 @@ impl LibGlassBridge {
         }
     }
 
-    /// Publishes a left docked sidebar region (rounded outer corners, flush square inner edge).
-    /// Takes `&self` so apps can call it directly from `view(s, cx)` with exact logical `cx.window_size()`.
+    /// Each update replaces the entire set, including when switching back to a single bar.
+    fn publish(&self, regions: [Option<Region>; 2]) {
+        #[cfg(not(feature = "libglass"))]
+        let _ = regions;
+        #[cfg(feature = "libglass")]
+        if let Some(bridge) = &self.bridge {
+            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            for (i, wanted) in regions.into_iter().enumerate() {
+                let current = &mut slots[i];
+                if current.map(|(_, r)| r) == wanted {
+                    continue;
+                }
+                let Some(region) = wanted else {
+                    if let Some((slot, _)) = current.take() {
+                        bridge.clear_slot(slot);
+                    }
+                    continue;
+                };
+                let id = self.surface_id;
+                if let Some(slot) = current
+                    .map(|(slot, _)| slot)
+                    .or_else(|| bridge.alloc_distinct_slot(id))
+                {
+                    bridge.update_slot(slot, id, &region.glass());
+                    *current = Some((slot, region));
+                }
+            }
+        }
+    }
+
+    /// Publish independent docked regions in logical points. Zero hides either pane.
+    pub fn sync_panes(
+        &self,
+        win_w: f32,
+        win_h: f32,
+        sidebar_w: f32,
+        inspector_w: f32,
+        is_light: bool,
+    ) {
+        let left = Region::new(Edge::Left, win_w, win_h, sidebar_w, is_light);
+        let available = win_w - left.map_or(0., |l| l.rect[2]);
+        let right = Region::new(
+            Edge::Right,
+            win_w,
+            win_h,
+            inspector_w.max(0.).min(available),
+            is_light,
+        );
+        self.publish([left, right]);
+    }
+
     pub fn sync_sidebar(&self, win_w: f32, win_h: f32, sidebar_w: f32, is_light: bool) {
-        let key = GlassPublishKey {
-            win_w: win_w.round().max(0.0) as u32,
-            win_h: win_h.round().max(0.0) as u32,
-            x: 0,
-            y: 0,
-            w: sidebar_w.round().max(0.0) as u32,
-            h: win_h.round().max(0.0) as u32,
-            full_window: false,
-            is_light,
-            visible: sidebar_w > 1.0 && win_w > 1.0 && win_h > 1.0,
-        };
-        if let Ok(mut guard) = self.last_state.lock() {
-            if *guard == Some(key) {
-                return;
-            }
-            *guard = Some(key);
-        }
-        #[cfg(feature = "libglass")]
-        if let Some(surf) = &self.surface {
-            if !key.visible {
-                surf.set_inactive();
-                return;
-            }
-            let mut reg = libglass::GlassRegion::preset(libglass::Material::Sidebar, is_light);
-            reg.win_w = win_w;
-            reg.win_h = win_h;
-            reg.x = 0.0;
-            reg.y = 0.0;
-            reg.w = sidebar_w;
-            reg.h = win_h;
-            reg.radii = [-1.0, 0.0, 0.0, -1.0];
-            surf.update(&reg);
-        }
+        self.sync_panes(win_w, win_h, sidebar_w, 0., is_light);
     }
 
-    /// Publishes a top docked toolbar region (rounded top corners, flush square bottom edge).
+    pub fn sync_inspector(&self, win_w: f32, win_h: f32, inspector_w: f32, is_light: bool) {
+        self.sync_panes(win_w, win_h, 0., inspector_w, is_light);
+    }
+
     pub fn sync_top_bar(&self, win_w: f32, win_h: f32, bar_h: f32, is_light: bool) {
-        let key = GlassPublishKey {
-            win_w: win_w.round().max(0.0) as u32,
-            win_h: win_h.round().max(0.0) as u32,
-            x: 0,
-            y: 0,
-            w: win_w.round().max(0.0) as u32,
-            h: bar_h.round().max(0.0) as u32,
-            full_window: false,
-            is_light,
-            visible: bar_h > 1.0 && win_w > 1.0 && win_h > 1.0,
-        };
-        if let Ok(mut guard) = self.last_state.lock() {
-            if *guard == Some(key) {
-                return;
-            }
-            *guard = Some(key);
-        }
-        #[cfg(feature = "libglass")]
-        if let Some(surf) = &self.surface {
-            if !key.visible {
-                surf.set_inactive();
-                return;
-            }
-            let mut reg = libglass::GlassRegion::preset(libglass::Material::Sidebar, is_light);
-            reg.win_w = win_w;
-            reg.win_h = win_h;
-            reg.x = 0.0;
-            reg.y = 0.0;
-            reg.w = win_w;
-            reg.h = bar_h;
-            reg.radii = [-1.0, -1.0, 0.0, 0.0];
-            surf.update(&reg);
-        }
+        self.publish([Region::new(Edge::Top, win_w, win_h, bar_h, is_light), None]);
     }
 
-    /// Publishes a bottom docked bar region (flush square top edge, rounded bottom corners).
     pub fn sync_bottom_bar(&self, win_w: f32, win_h: f32, bar_h: f32, is_light: bool) {
-        let y = (win_h - bar_h).max(0.0);
-        let key = GlassPublishKey {
-            win_w: win_w.round().max(0.0) as u32,
-            win_h: win_h.round().max(0.0) as u32,
-            x: 0,
-            y: y.round().max(0.0) as u32,
-            w: win_w.round().max(0.0) as u32,
-            h: bar_h.round().max(0.0) as u32,
-            full_window: false,
-            is_light,
-            visible: bar_h > 1.0 && win_w > 1.0 && win_h > 1.0,
-        };
-        if let Ok(mut guard) = self.last_state.lock() {
-            if *guard == Some(key) {
-                return;
-            }
-            *guard = Some(key);
-        }
-        #[cfg(feature = "libglass")]
-        if let Some(surf) = &self.surface {
-            if !key.visible {
-                surf.set_inactive();
-                return;
-            }
-            let mut reg = libglass::GlassRegion::preset(libglass::Material::Sidebar, is_light);
-            reg.win_w = win_w;
-            reg.win_h = win_h;
-            reg.x = 0.0;
-            reg.y = y;
-            reg.w = win_w;
-            reg.h = bar_h;
-            reg.radii = [0.0, 0.0, -1.0, -1.0];
-            surf.update(&reg);
-        }
+        self.publish([
+            Region::new(Edge::Bottom, win_w, win_h, bar_h, is_light),
+            None,
+        ]);
     }
 
-    /// Publishes a full-window Liquid Glass region (ideal for lock screens and onboarding).
-    /// Takes `&self` so apps can call it directly from `view(s, cx)` with exact logical `cx.window_size()`.
     pub fn sync_full_window(&self, win_w: f32, win_h: f32, is_light: bool) {
-        let key = GlassPublishKey {
-            win_w: win_w.round().max(0.0) as u32,
-            win_h: win_h.round().max(0.0) as u32,
-            x: 0,
-            y: 0,
-            w: win_w.round().max(0.0) as u32,
-            h: win_h.round().max(0.0) as u32,
-            full_window: true,
-            is_light,
-            visible: win_w > 1.0 && win_h > 1.0,
-        };
-        if let Ok(mut guard) = self.last_state.lock() {
-            if *guard == Some(key) {
-                return;
-            }
-            *guard = Some(key);
-        }
-        #[cfg(feature = "libglass")]
-        if let Some(surf) = &self.surface {
-            if !key.visible {
-                surf.set_inactive();
-                return;
-            }
-            let mut reg = libglass::GlassRegion::preset(libglass::Material::Window, is_light);
-            reg.win_w = win_w;
-            reg.win_h = win_h;
-            reg.x = 0.0;
-            reg.y = 0.0;
-            reg.w = win_w;
-            reg.h = win_h;
-            reg.radii = [-1.0; 4];
-            surf.update(&reg);
-        }
+        self.publish([
+            Region::new(Edge::Window, win_w, win_h, win_w, is_light),
+            None,
+        ]);
     }
 
-    /// Clears the published region (e.g. under Reduce Transparency).
+    /// Call on visibility changes even if no more frames are scheduled. When true,
+    /// skip publishing until the window is visible and transparency is enabled.
+    pub fn clear_when_inactive(&self, visible: bool, reduced_transparency: bool) -> bool {
+        let inactive = !visible || reduced_transparency;
+        if inactive {
+            self.clear();
+        }
+        inactive
+    }
+
     pub fn clear(&self) {
-        if let Ok(mut guard) = self.last_state.lock() {
-            if let Some(prev) = *guard
-                && !prev.visible
-            {
-                return;
-            }
-            *guard = Some(GlassPublishKey {
-                win_w: 0,
-                win_h: 0,
-                x: 0,
-                y: 0,
-                w: 0,
-                h: 0,
-                full_window: false,
-                is_light: false,
-                visible: false,
-            });
-        }
+        self.publish([None, None]);
+    }
+}
+
+impl Drop for LibGlassBridge {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pane_geometry_is_clamped_and_right_aligned() {
+        let r = Region::new(Edge::Right, 900., 580., 260., false).unwrap();
+        assert_eq!(r.rect, [640., 0., 260., 580.]);
         #[cfg(feature = "libglass")]
-        if let Some(surf) = &self.surface {
-            surf.set_inactive();
-        }
+        assert_eq!(r.glass().radii, [0., -1., -1., 0.]);
+        assert_eq!(
+            Region::new(Edge::Left, 140., 580., 220., false)
+                .unwrap()
+                .rect[2],
+            140.
+        );
+        assert!(Region::new(Edge::Right, 900., 580., 0., false).is_none());
+    }
+
+    #[cfg(feature = "libglass")]
+    #[test]
+    fn panes_can_be_released_and_republished_independently() {
+        let name = format!("cupertino-kit-test-{}", std::process::id());
+        let shm = libglass::GlassBridge::open_named(&format!("/{name}")).unwrap();
+        std::fs::remove_file(format!("/dev/shm/{name}")).unwrap();
+        let b = LibGlassBridge {
+            bridge: Some(shm),
+            surface_id: 1,
+            slots: Mutex::default(),
+        };
+        b.sync_panes(900., 580., 185., 260., true);
+        let [Some((left, _)), Some((right, _))] = *b.slots.lock().unwrap() else {
+            panic!()
+        };
+        assert_ne!(left, right);
+        b.sync_inspector(900., 580., 240., false);
+        assert!(b.slots.lock().unwrap()[0].is_none());
+        assert!(!b.clear_when_inactive(true, false));
+        assert!(b.clear_when_inactive(false, false));
+        assert_eq!(*b.slots.lock().unwrap(), [None, None]);
+        b.sync_panes(900., 580., 185., 260., true);
+        assert!(b.clear_when_inactive(true, true));
+        assert_eq!(*b.slots.lock().unwrap(), [None, None]);
     }
 }

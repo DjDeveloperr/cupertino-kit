@@ -2,7 +2,7 @@
 //! live vector 2FA countdown rings, search & secret fields, sliding switches, monogram avatars,
 //! buttons, badges, floating glass toasts, modal sheets, and empty states.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::{f32::consts::TAU, sync::LazyLock};
 
 use rune::edit::SecretInput;
 use rune::tok::TextStyle;
@@ -153,7 +153,7 @@ pub fn accent_btn(key: &str, i: Option<&'static Icon>, title: &str, t: Theme) ->
         34.0,
         18.0,
         t.accent,
-        Color::WHITE,
+        t.on_accent(),
         Color::WHITE.alpha(0.12),
         Color::BLACK.alpha(0.12),
         None,
@@ -229,6 +229,7 @@ pub fn pill_badge(text_str: impl IntoTextStr, tint: Color, bg_alpha: f32) -> El 
 // ── Inputs & Switches ────────────────────────────────────────────────────────
 
 /// Recessed macOS search pill with magnifying glass icon and optional clear button.
+#[allow(clippy::too_many_arguments)]
 pub fn search_field<S: 'static>(
     key: &str,
     input_key: &str,
@@ -282,6 +283,7 @@ pub fn search_field<S: 'static>(
 }
 
 /// Recessed rounded single-line Apple text field with top caption label.
+#[allow(clippy::too_many_arguments)]
 pub fn labeled_text_field<S: 'static>(
     key: &str,
     input_key: &str,
@@ -323,6 +325,7 @@ pub fn labeled_text_field<S: 'static>(
 }
 
 /// Recessed rounded single-line Apple secret/password field backed by Rune's `SecretInput`.
+#[allow(clippy::too_many_arguments)]
 pub fn labeled_secret_field<S: 'static>(
     key: &str,
     input_key: &str,
@@ -504,13 +507,7 @@ pub fn inset_group(
 
 /// Standard two-column detail row inside an [`inset_group`] with a left label, primary value,
 /// and optional trailing action widget(s).
-pub fn inset_row(
-    key: &str,
-    row_label: &str,
-    value_el: El,
-    trailing: Option<El>,
-    t: Theme,
-) -> El {
+pub fn inset_row(key: &str, row_label: &str, value_el: El, trailing: Option<El>, t: Theme) -> El {
     row()
         .key(key)
         .w_full()
@@ -533,6 +530,29 @@ pub fn inset_row(
 
 // ── Live 2FA Radial Countdown Ring (GPU Vector Canvas) ───────────────────────
 
+const SEGMENTS: usize = 48;
+static UNIT_CIRCLE: LazyLock<[[f32; 2]; SEGMENTS + 1]> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let (sin, cos) = (TAU * (i % SEGMENTS) as f32 / SEGMENTS as f32).sin_cos();
+        [sin, -cos]
+    })
+});
+
+fn ring_points(center: f32, radius: f32, fraction: f32) -> Vec<[f32; 2]> {
+    let steps = fraction * SEGMENTS as f32;
+    let end = steps.ceil() as usize;
+    let mut points = Vec::with_capacity(end + 1);
+    for &[x, y] in &UNIT_CIRCLE[..=end] {
+        points.push([center + x * radius, center + y * radius]);
+    }
+    // Preserve sub-segment precision without trigonometry on the hot path.
+    if steps.fract() != 0. {
+        let [a, b] = [points[end - 1], points[end]];
+        points[end] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * steps.fract());
+    }
+    points
+}
+
 /// Smooth Apple-style circular radial countdown timer for 2FA TOTP verification codes.
 /// Draws a crisp track circle and a clockwise arc sweeping from 12 o'clock, automatically
 /// shifting to amber/red when `remaining_secs <= 5.0`.
@@ -544,7 +564,12 @@ pub fn countdown_ring(
     t: Theme,
 ) -> El {
     let period = period_secs.max(1.0);
-    let frac = (remaining_secs / period).clamp(0.0, 1.0);
+    let ratio = remaining_secs / period;
+    let frac = if ratio.is_nan() {
+        0.0
+    } else {
+        ratio.clamp(0.0, 1.0)
+    };
     let active_color = if remaining_secs <= 5.0 {
         t.red
     } else if remaining_secs <= 10.0 {
@@ -553,41 +578,44 @@ pub fn countdown_ring(
         t.accent
     };
 
-    let cx = size * 0.5;
-    let cy = size * 0.5;
-    let radius = (size - stroke_width) * 0.5 - 0.5;
-    let segments: usize = if size >= 26.0 { 32 } else { 24 };
-
-    let mut track_pts = Vec::with_capacity(segments);
-    for i in 0..segments {
-        let a = -FRAC_PI_2 + TAU * (i as f32 / segments as f32);
-        track_pts.push([cx + radius * a.cos(), cy + radius * a.sin()]);
-    }
-
-    let mut shape = Shape::new().stroke_with(track_pts, true, stroke_width, LineCap::Round, t.track);
-
-    if frac > 0.01 {
-        let arc_steps = ((segments as f32 * frac).ceil() as usize).max(2);
-        let mut arc_pts = Vec::with_capacity(arc_steps + 1);
-        for i in 0..=arc_steps {
-            let u = (i as f32 / arc_steps as f32) * frac;
-            let a = -FRAC_PI_2 + TAU * u;
-            arc_pts.push([cx + radius * a.cos(), cy + radius * a.sin()]);
-        }
-        shape = shape.stroke_with(arc_pts, false, stroke_width, LineCap::Round, active_color);
-    }
-
-    let secs_label = (remaining_secs.ceil().max(0.0) as u32).to_string();
-    el().size(size, size)
-        .center()
-        .child(pin_fill(canvas(shape).size(size, size)))
-        .child_opt((size >= 26.0).then(|| {
-            label(
-                secs_label,
-                TextStyle::new((size * 0.34).clamp(9.0, 12.0), 650.0).features("tnum"),
-                if remaining_secs <= 5.0 { t.red } else { t.text2 },
+    let center = size * 0.5;
+    let radius = ((size - stroke_width - 1.) * 0.5).max(0.);
+    let text_color = if remaining_secs <= 5. { t.red } else { t.text2 };
+    let seconds = remaining_secs.ceil().max(0.) as u32;
+    // Rune retains the canvas and label across unrelated view rebuilds.
+    let digest = rune::memo::digest(&(
+        "cupertino.countdown",
+        size.to_bits(),
+        stroke_width.to_bits(),
+        frac.to_bits(),
+        seconds,
+        [t.track, active_color, text_color].map(theme::color_bits),
+    ));
+    rune::memo::cached(digest, || {
+        let shape = Shape::with_capacity(1).stroke_with(
+            ring_points(center, radius, frac),
+            false,
+            stroke_width,
+            LineCap::Round,
+            active_color,
+        );
+        let track_size = radius * 2. + stroke_width;
+        el().size(size, size)
+            .center()
+            .child(
+                el().size(track_size, track_size)
+                    .radius(track_size / 2.)
+                    .border(stroke_width, t.track),
             )
-        }))
+            .child(pin_fill(canvas(shape).size(size, size)))
+            .child_opt((size >= 26.).then(|| {
+                pin_fill(el()).center().child(label(
+                    seconds.to_string(),
+                    TextStyle::new((size * 0.34).clamp(9., 12.), 650.).features("tnum"),
+                    text_color,
+                ))
+            }))
+    })
 }
 
 // ── Deterministic Monogram Avatar ────────────────────────────────────────────
@@ -878,10 +906,7 @@ pub fn empty_state(
                 .child(ic(sym, 26.0, t.text3)),
         )
         .child(label(title, theme::HEADLINE, t.text))
-        .child(
-            label_wrap(subtitle, theme::BODY, t.text2)
-                .max_w(320.0),
-        )
+        .child(label_wrap(subtitle, theme::BODY, t.text2).max_w(320.0))
         .child_opt(action.map(|a| el().pt(6.0).child(a)))
 }
 
@@ -956,4 +981,182 @@ pub fn modal_sheet_dismiss<S: 'static>(
         .center()
         .child(card)
         .raise()
+}
+
+// ── Collection and status controls ───────────────────────────────────────
+
+/// Elevated, inset artwork or service tile. Content controls its own padding.
+pub fn apple_card(content: El, t: Theme) -> El {
+    col()
+        .w_full()
+        .radius(15.)
+        .continuous_corners()
+        .clip_rounded(15.)
+        .fill(t.surface_card())
+        .border(t.hair, t.art_border())
+        .child(content)
+}
+
+pub fn kv_row(title: &str, value: El, t: Theme) -> El {
+    row()
+        .w_full()
+        .min_h(38.)
+        .px(14.)
+        .gap(12.)
+        .center_y()
+        .child(flex_col().child(label_trunc(title, theme::BODY, t.text2)))
+        .child(value)
+}
+
+pub fn two_line_row(
+    leading: Option<El>,
+    title: &str,
+    subtitle: &str,
+    trailing: Option<El>,
+    t: Theme,
+) -> El {
+    row()
+        .w_full()
+        .px(14.)
+        .py(10.)
+        .gap(11.)
+        .center_y()
+        .child_opt(leading)
+        .child(
+            flex_col()
+                .gap(2.)
+                .child(label_trunc(title, theme::CARD_TITLE, t.text))
+                .child(label_trunc(subtitle, theme::CARD_SUBTITLE, t.text2)),
+        )
+        .child_opt(trailing)
+}
+
+pub fn status_badge(title: &str, color: Color, t: Theme) -> El {
+    row()
+        .h(21.)
+        .px(8.)
+        .gap(5.)
+        .center_y()
+        .radius(10.5)
+        .fill(color.alpha(0.11))
+        .border(t.hair, t.badge_border())
+        .child(el().size(6., 6.).radius(3.).fill(color))
+        .child(label(title, theme::CAPTION, t.text))
+}
+
+pub fn progress_bar(fraction: f32, color: Color, t: Theme) -> El {
+    let f = if fraction.is_nan() {
+        0.
+    } else {
+        fraction.clamp(0., 1.)
+    };
+    row()
+        .w_full()
+        .h(6.)
+        .radius(3.)
+        .fill(t.track)
+        .role("progressbar")
+        .range_value(f.into(), 0., 1.)
+        .child_opt((f > 0.).then(|| el().w_frac(f).h_full().radius(3.).fill(color)))
+}
+
+/// A synchronized low-rate luminance pulse. Static placeholders have no cycle or timer.
+pub fn skeleton_rect(
+    width: f32,
+    height: f32,
+    radius: f32,
+    activity: crate::WindowActivity,
+    t: Theme,
+) -> El {
+    let tile = el()
+        .size(width, height)
+        .radius(radius)
+        .continuous_corners()
+        .fill(t.control)
+        .a11y_hidden();
+    if crate::MotionPolicy::new(activity, t.reduced_motion).allows_ambient_loop() {
+        tile.cycle(rune::Cycle {
+            period: 1.8,
+            phase: 0.,
+            stops: &[(0., 0.6), (0.5, 1.), (1., 0.6)],
+            still: 1.,
+            fps: 12.,
+        })
+    } else {
+        tile
+    }
+}
+
+pub fn inline_error(message: &str, retry: Option<El>, t: Theme) -> El {
+    row()
+        .w_full()
+        .radius(10.)
+        .fill(t.red.alpha(0.09))
+        .px(12.)
+        .py(10.)
+        .gap(8.)
+        .center_y()
+        .role("alert")
+        .label(message)
+        .child(ic(&icons::ALERT, 16., t.red))
+        .child(flex_col().child(label_wrap(message, theme::BODY, t.text)))
+        .child_opt(retry)
+}
+
+pub fn sync_status_pill(message: &str, color: Color, t: Theme) -> El {
+    row()
+        .h(26.)
+        .px(10.)
+        .gap(6.)
+        .radius(13.)
+        .center_y()
+        .fill(t.surface_card())
+        .border(t.hair, t.badge_border())
+        .role("status")
+        .label(message)
+        .child(ic(&icons::SYNC, 13., color))
+        .child(label(message, theme::SMALL, t.text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn countdown_ring_sweeps_clockwise_and_interpolates() {
+        let pts = ring_points(12., 10., 1.);
+        assert_eq!(pts[0], [12., 2.]);
+        assert_eq!(pts.first(), pts.last());
+        assert!((pts[SEGMENTS / 4][0] - 22.).abs() < 0.001);
+        let arc = ring_points(12., 10., 0.5 / SEGMENTS as f32);
+        assert_eq!(arc.len(), 2);
+        assert_eq!(arc[1][0], (pts[0][0] + pts[1][0]) * 0.5);
+        let t = Theme::resolve(true, 1., theme::Accent::Blue);
+        for secs in [-1., 0., 0.2, 5., 10., 30., 45., f32::NAN] {
+            let _ = countdown_ring(secs, 30., 28., 2.5, t);
+        }
+    }
+
+    #[test]
+    fn static_skeleton_does_not_schedule_frames() {
+        use crate::WindowActivity::*;
+        use rune::{Cx, Env, Runtime};
+        let view = |(activity, reduced): &(crate::WindowActivity, bool), _: &mut Cx<_>| {
+            let mut t = Theme::resolve(true, 1., theme::Accent::Blue);
+            t.reduced_motion = *reduced;
+            skeleton_rect(110., 14., 5., *activity, t)
+        };
+        for state in [
+            (Focused, true),
+            (Unfocused, false),
+            (Hidden, false),
+            (Sleeping, false),
+        ] {
+            let mut rt = Runtime::new(state, view, (200., 50.), Env::new(true, 1.));
+            rt.frame(0.);
+            rt.frame(1.);
+            assert!(!rt.animating());
+            assert_eq!(rt.next_wake(), None);
+        }
+    }
 }

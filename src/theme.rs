@@ -191,6 +191,41 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// Fine artwork edge, visible against both cover art and the canvas.
+    pub fn art_border(self) -> Color {
+        if self.dark {
+            Color::WHITE.alpha(0.14)
+        } else {
+            Color::BLACK.alpha(0.09)
+        }
+    }
+
+    pub fn badge_border(self) -> Color {
+        if self.dark {
+            Color::WHITE.alpha(0.16)
+        } else {
+            Color::BLACK.alpha(0.10)
+        }
+    }
+
+    /// Crisp Apple HIG foreground for filled accent buttons (white on standard
+    /// macOS accents like Apple Blue/Red/Green; black on very bright custom fills).
+    pub fn on_accent(self) -> Color {
+        if self.accent.luminance() > 0.42 {
+            Color::BLACK
+        } else {
+            Color::WHITE
+        }
+    }
+
+    pub fn surface_card(self) -> Color {
+        if self.dark {
+            self.surface_elevated
+        } else {
+            self.surface
+        }
+    }
+
     /// Disable translucency for Reduce Transparency or when compositor glass is unavailable.
     pub fn solid_chrome(mut self) -> Self {
         self.glass.solid = true;
@@ -274,7 +309,22 @@ impl Theme {
     }
 }
 
+// ── Shell dimensions (logical points) ──────────────────────────────────────
+
+pub const SIDEBAR_MIN_W: f32 = 166.0;
+pub const SIDEBAR_MAX_W: f32 = 228.0;
+pub const SIDEBAR_OVERLAY_BP: f32 = 740.0;
+pub const INSPECTOR_MIN_W: f32 = 240.0;
+pub const INSPECTOR_MAX_W: f32 = 320.0;
+pub const FLOATING_BAR_H: f32 = 66.0;
+pub const FLOATING_BAR_R: f32 = 22.0;
+
 // ── Typography scale (Apple macOS HIG) ───────────────────────────────────────
+
+pub const NAV_ITEM: TextStyle = TextStyle::new(13.5, 510.0).lh(18.0);
+pub const CARD_TITLE: TextStyle = TextStyle::new(14.0, 610.0).lh(19.0).tracking(-0.1);
+pub const CARD_SUBTITLE: TextStyle = TextStyle::new(12.5, 440.0).lh(17.0);
+pub const HERO_TITLE: TextStyle = TextStyle::new(32.0, 730.0).lh(38.0).tracking(-0.6);
 
 pub const LARGE_TITLE: TextStyle = TextStyle::new(26.0, 700.0).lh(32.0).tracking(-0.4);
 pub const PAGE_TITLE: TextStyle = TextStyle::new(22.0, 700.0).lh(28.0).tracking(-0.3);
@@ -349,23 +399,10 @@ fn to_oklch(c: Color) -> [f32; 3] {
     [l, chroma, hue]
 }
 
-fn srgb_channel(x: f32) -> f32 {
-    if x <= 0.04045 {
-        x / 12.92
-    } else {
-        ((x + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn rel_luminance(c: Color) -> f32 {
-    0.2126 * srgb_channel(c.r.clamp(0.0, 1.0))
-        + 0.7152 * srgb_channel(c.g.clamp(0.0, 1.0))
-        + 0.0722 * srgb_channel(c.b.clamp(0.0, 1.0))
-}
-
 fn contrast_ratio(fg: Color, bg: Color) -> f32 {
-    let l1 = rel_luminance(fg);
-    let l2 = rel_luminance(bg);
+    // Rune stores linear sRGB. Applying the sRGB transfer function again skews contrast.
+    let l1 = fg.luminance();
+    let l2 = bg.luminance();
     let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
     (hi + 0.05) / (lo + 0.05)
 }
@@ -479,5 +516,35 @@ mod tests {
         let glass = Theme::resolve_with_glass(true, 1.0, Accent::Blue, true);
         assert!(solid.glass.solid);
         assert!(!glass.glass.solid);
+    }
+
+    #[test]
+    fn contrast_uses_linear_rune_channels_once() {
+        let ratio = contrast_ratio(Color::srgb(0x808080), Color::WHITE);
+        assert!((ratio - 3.94944).abs() < 0.001);
+        assert_eq!(Theme::resolve(true, 1., Accent::Blue).on_accent(), Color::WHITE);
+        assert_eq!(Theme::resolve(false, 1., Accent::Blue).on_accent(), Color::WHITE);
+        let mut bright = Theme::resolve(true, 1., Accent::Blue);
+        bright.accent = Color::srgb(0xffff00);
+        assert_eq!(bright.on_accent(), Color::BLACK);
+    }
+
+    #[test]
+    fn artwork_and_accent_tokens_work_in_both_appearances() {
+        for dark in [true, false] {
+            for accent in Accent::PRESETS
+                .map(|(a, _)| a)
+                .into_iter()
+                .chain([Accent::custom(0x777777), Accent::custom(0xffff00)])
+            {
+                let t = Theme::resolve(dark, 2., accent);
+                assert!(contrast_ratio(t.on_accent(), t.accent) >= 2.5);
+                assert!(contrast_ratio(t.text, t.surface_card()) >= WCAG_AA_TEXT);
+                assert_eq!(t.surface_card().a, 1.);
+                for c in [t.art_border(), t.badge_border()] {
+                    assert!(c.a > 0. && c.a < 0.25);
+                }
+            }
+        }
     }
 }

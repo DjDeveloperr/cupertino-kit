@@ -15,7 +15,8 @@ libglass = ["dep:libglass"]
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "c7334ad92ccd848688370863d20e89cd46e67790" }
-libglass = { git = "https://github.com/DjDeveloperr/libglass", rev = "3e9f3fa", package = "libglass", optional = true }
+libglass = { path = "vendor/libglass", package = "cupertino-libglass-shm", optional = true }
+lru = "0.18"
 serde = { version = "1", features = ["derive"] }
 
 [patch.crates-io]
