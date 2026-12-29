@@ -885,10 +885,7 @@ pub fn empty_state(
         .child_opt(action.map(|a| el().pt(6.0).child(a)))
 }
 
-/// Centered Apple sheet over a dimmed backdrop.
-/// Uses a dense frosted sheet surface without an on-demand GPU backdrop-blur pass so
-/// modals open immediately at full legibility with zero shader-compile stall.
-pub fn modal_sheet(key: &str, width: f32, content: El, t: Theme) -> El {
+fn modal_card_surface(width: f32, content: El, t: Theme) -> El {
     let g = t.glass;
     let fill = if g.solid {
         if t.dark {
@@ -902,7 +899,7 @@ pub fn modal_sheet(key: &str, width: f32, content: El, t: Theme) -> El {
         Color::srgba(0xFBFB_FDF7)
     };
 
-    let card = col()
+    col()
         .w(width)
         .px(24.0)
         .py(24.0)
@@ -926,7 +923,33 @@ pub fn modal_sheet(key: &str, width: f32, content: El, t: Theme) -> El {
         .transition_motion(
             Curve::tween(0.14, Easing::EASE_OUT),
             Curve::tween(0.10, Easing::EASE_OUT),
-        );
+        )
+}
+
+/// Centered Apple sheet over a dimmed backdrop.
+/// Uses a dense frosted sheet surface without an on-demand GPU backdrop-blur pass so
+/// modals open immediately at full legibility with zero shader-compile stall.
+pub fn modal_sheet(key: &str, width: f32, content: El, t: Theme) -> El {
+    let card = modal_card_surface(width, content, t);
+
+    pin_fill(el().key(key))
+        .fill(Color::BLACK.alpha(if t.dark { 0.58 } else { 0.32 }))
+        .center()
+        .child(card)
+        .raise()
+}
+
+/// Centered Apple modal sheet with full Rune modal isolation: blocks all background hover,
+/// pointer, scroll, and keyboard input while open, and invokes `on_dismiss` on backdrop click
+/// or `Escape`.
+pub fn modal_sheet_dismiss<S: 'static>(
+    key: &str,
+    width: f32,
+    content: El,
+    t: Theme,
+    on_dismiss: impl Fn(&mut S) + 'static,
+) -> El {
+    let card = modal_card_surface(width, content, t).modal::<S>(true, on_dismiss);
 
     pin_fill(el().key(key))
         .fill(Color::BLACK.alpha(if t.dark { 0.58 } else { 0.32 }))
