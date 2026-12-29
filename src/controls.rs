@@ -7,8 +7,8 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use rune::edit::SecretInput;
 use rune::tok::TextStyle;
 use rune::{
-    Color, Cursor, El, Icon, IntoTextStr, LineCap, Pixels, Shape, SurfaceFit, TextEdit, Transition,
-    canvas, col, el, icon, row, secret_input, text, text_input,
+    Color, Cursor, Curve, Easing, El, Icon, IntoTextStr, LineCap, Pixels, Shadow, Shape,
+    SurfaceFit, TextEdit, Transition, canvas, col, el, icon, row, secret_input, text, text_input,
 };
 
 use crate::glass::{Tint, glass};
@@ -885,19 +885,51 @@ pub fn empty_state(
         .child_opt(action.map(|a| el().pt(6.0).child(a)))
 }
 
-/// Centered Liquid Glass sheet over a subtle dimmed backdrop.
+/// Centered Apple sheet over a dimmed backdrop.
+/// Uses a dense frosted sheet surface without an on-demand GPU backdrop-blur pass so
+/// modals open immediately at full legibility with zero shader-compile stall.
 pub fn modal_sheet(key: &str, width: f32, content: El, t: Theme) -> El {
-    let card = glass(
-        col().w(width).px(24.0).py(24.0).gap(16.0).child(content),
-        16.0,
-        Tint::Bar,
-        t,
-    )
-    .transition(Transition::scale(0.95).combined(Transition::opacity()))
-    .transition_motion(theme::SHEET_IN, theme::POPOVER_OUT);
+    let g = t.glass;
+    let fill = if g.solid {
+        if t.dark {
+            Color::srgb(0x18181B)
+        } else {
+            Color::srgb(0xFBFBFD)
+        }
+    } else if t.dark {
+        Color::srgba(0x1818_1BF5)
+    } else {
+        Color::srgba(0xFBFB_FDF7)
+    };
+
+    let card = col()
+        .w(width)
+        .px(24.0)
+        .py(24.0)
+        .gap(16.0)
+        .child(content)
+        .radius(16.0)
+        .continuous_corners()
+        .box_shadow(Shadow::core_animation(0.0, 0.5, 1.0, g.contact))
+        .box_shadow(Shadow::core_animation(0.0, 12.0, 28.0, g.ambient))
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 1.0,
+            spread: 0.0,
+            color: g.sheen,
+            inset: true,
+        })
+        .border_gradient(1.0, g.rim_top, g.rim_bottom)
+        .fill(fill)
+        .transition(Transition::scale(0.97))
+        .transition_motion(
+            Curve::tween(0.14, Easing::EASE_OUT),
+            Curve::tween(0.10, Easing::EASE_OUT),
+        );
 
     pin_fill(el().key(key))
-        .fill(Color::BLACK.alpha(if t.dark { 0.56 } else { 0.28 }))
+        .fill(Color::BLACK.alpha(if t.dark { 0.58 } else { 0.32 }))
         .center()
         .child(card)
         .raise()
